@@ -42,6 +42,7 @@
 
 #include <QGuiApplication>
 #include <QWindow>
+#include <xcb/xcb.h>
 
 #include "sessiontype.h"
 
@@ -75,9 +76,21 @@ Container::Container(QWidget *parent)
 
     DPlatformWindowHandle handle(this);
     handle.setBorderColor(QColor(0, 0, 0, 0.04 * 255));
-    handle.setShadowRadius(16);
-    handle.setShadowOffset(QPoint(0, 4));
-    handle.setShadowColor(SessionType::isWayland() ? QColor(0, 0, 0, 70) : Qt::transparent);
+    if (SessionType::isWayland()) {
+        handle.setShadowRadius(16);
+        handle.setShadowOffset(QPoint(0, 4));
+        handle.setShadowColor(QColor(0, 0, 0, 70));
+    } else {
+        // On X11 dxcb derives _GTK_FRAME_EXTENTS from the shadow radius/offset.
+        // When those extents are present dxcb can configure the tooltip's X11
+        // window at the shadow offset (24,18) instead of the requested screen
+        // position, while still advertising the right coordinates in
+        // WM_NORMAL_HINTS. KWin then uses the actual window geometry, putting
+        // the OSD in the top-left corner. No shadow is drawn on X11 anyway.
+        handle.setShadowRadius(0);
+        handle.setShadowOffset(QPoint(0, 0));
+        handle.setShadowColor(Qt::transparent);
+    }
     handle.setTranslucentBackground(true);
     handle.setWindowRadius(radius);
 
@@ -141,11 +154,9 @@ void Container::moveToCenter()
             return;
     }
 
-    // Qt sets WM_TRANSIENT_FOR on Qt::ToolTip windows. In this process that can
-    // end up pointing at the notification bubble, and KWin then places the OSD
-    // relative to that window instead of honoring its requested position.
-    // Detach the transient parent once, before the first show, so the WM uses
-    // the normal client-leader transient relation.
+    // Qt sets WM_TRANSIENT_FOR on Qt::ToolTip windows; in this process it can
+    // point at the notification bubble. Keep the OSD detached from it so the
+    // WM does not treat the OSD as a popup of the bubble.
     if (!m_x11TransientDetached) {
         createWinId();
         if (QWindow *win = windowHandle()) {
@@ -157,10 +168,9 @@ void Container::moveToCenter()
     m_x11TargetPos = targetPos;
     move(targetPos);
 
-    // KWin may also ignore USPosition on the first MapRequest for tooltip
-    // windows and place the OSD in the top-left corner. Re-apply the position
-    // after the window has been mapped: an explicit ConfigureRequest at that
-    // point is honored by the WM.
+    // Some X11 states still make dxcb configure the native window at the wrong
+    // offset on the first map. Re-apply the position once the window is mapped
+    // as a fallback: an explicit ConfigureRequest at that point is honored.
     m_x11PositionTimer->start();
 }
 
@@ -170,6 +180,28 @@ void Container::applyX11Position()
         return;
 
     move(m_x11TargetPos);
+
+    // If dxcb still applied client-side shadow extents to the native window,
+    // Qt's move() can be offset as well. Send the final position straight to
+    // X11 as a safety net; KWin honors ConfigureRequest on a mapped window.
+    auto *x11App = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+    if (!x11App || !x11App->connection())
+        return;
+
+    QScreen *screen = windowHandle() ? windowHandle()->screen() : nullptr;
+    if (!screen)
+        screen = QGuiApplication::primaryScreen();
+    if (!screen)
+        return;
+
+    const qreal dpr = screen->devicePixelRatio();
+    const uint32_t coords[] = {
+        static_cast<uint32_t>(qRound(m_x11TargetPos.x() * dpr)),
+        static_cast<uint32_t>(qRound(m_x11TargetPos.y() * dpr))
+    };
+    xcb_configure_window(x11App->connection(), static_cast<xcb_window_t>(winId()),
+                         XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, coords);
+    xcb_flush(x11App->connection());
 }
 
 bool Container::updateLayerShellPosition()
