@@ -1,0 +1,61 @@
+name: Build Debian Package
+
+on:
+  push:
+    branches: [ main, master, 'release/*' ]   # 可按需调整分支
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+
+    container:
+      image: debian:trixie
+      options: --user root
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools and prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential \
+            dpkg-dev \
+            debhelper \
+            fakeroot \
+            devscripts \
+            equivs \
+            ca-certificates \
+            curl
+
+      # ========== 安装两个前置 deb 包 ==========
+
+      - name: Install prerequisite deb packages (from URL)
+        run: |
+            curl -fsSL -o /tmp/first-prereq.deb  https://repo.gxde.top/gxde-os/lizhi/g/gxde-source/gxde-source_1.1.11_all.deb
+            curl -fsSL -o /tmp/second-prereq.deb https://repo.gxde.top/gxde-os/lizhi/g/gxde-testing-source/gxde-testing-source_1.1.6_all.deb
+            apt-get install -y /tmp/first-prereq.deb /tmp/second-prereq.deb
+
+      - name: Install build dependencies from debian/control
+        run: |
+          apt update
+          mk-build-deps -i -r -t 'apt-get -y --no-install-recommends' debian/control
+
+      - name: Build Debian package
+        run: |
+          dpkg-buildpackage -us -uc -J$(nproc) -b
+
+      - name: Collect .deb artifacts
+        run: |
+          mkdir -p deb-output
+          cp ../*.deb deb-output/ 2>/dev/null || true
+          cp ../*.ddeb deb-output/ 2>/dev/null || true
+          ls -la deb-output/
+
+      - name: Upload .deb artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-package
+          path: deb-output/
+          retention-days: 14
