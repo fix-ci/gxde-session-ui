@@ -42,7 +42,6 @@
 
 #include <QGuiApplication>
 #include <QWindow>
-#include <xcb/xcb.h>
 
 #include "sessiontype.h"
 
@@ -179,29 +178,10 @@ void Container::applyX11Position()
     if (SessionType::isWayland() || !isVisible())
         return;
 
+    // Re-assert the position through Qt: the geometry hook of dxcb maps the
+    // widget position to the DXCB frame window and the embedded content, so
+    // this heals any wrong first placement made by the window manager.
     move(m_x11TargetPos);
-
-    // If dxcb still applied client-side shadow extents to the native window,
-    // Qt's move() can be offset as well. Send the final position straight to
-    // X11 as a safety net; KWin honors ConfigureRequest on a mapped window.
-    auto *x11App = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
-    if (!x11App || !x11App->connection())
-        return;
-
-    QScreen *screen = windowHandle() ? windowHandle()->screen() : nullptr;
-    if (!screen)
-        screen = QGuiApplication::primaryScreen();
-    if (!screen)
-        return;
-
-    const qreal dpr = screen->devicePixelRatio();
-    const uint32_t coords[] = {
-        static_cast<uint32_t>(qRound(m_x11TargetPos.x() * dpr)),
-        static_cast<uint32_t>(qRound(m_x11TargetPos.y() * dpr))
-    };
-    xcb_configure_window(x11App->connection(), static_cast<xcb_window_t>(winId()),
-                         XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, coords);
-    xcb_flush(x11App->connection());
 }
 
 bool Container::updateLayerShellPosition()
