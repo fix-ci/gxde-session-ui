@@ -52,8 +52,12 @@ Container::Container(QWidget *parent)
     , m_animation(new QParallelAnimationGroup(this))
     , m_opacityEffect(new QGraphicsOpacityEffect(this))
     , m_effectMargins(SessionType::isWayland() ? QMargins(16, 16, 16, 20) : QMargins())
+    , m_x11PositionTimer(new QTimer(this))
     , m_supportComposite(m_wmHelper->hasComposite())
 {
+    m_x11PositionTimer->setSingleShot(true);
+    m_x11PositionTimer->setInterval(50);
+
     setWindowFlags(Qt::ToolTip | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
     setAttribute(Qt::WA_TranslucentBackground);
     m_opacityEffect->setOpacity(1.0);
@@ -86,6 +90,7 @@ Container::Container(QWidget *parent)
             this, &Container::windowManagerChanged);
 
     connect(m_quitTimer, &QTimer::timeout, this, &Container::onDelayQuit);
+    connect(m_x11PositionTimer, &QTimer::timeout, this, &Container::applyX11Position);
 
     connect(m_animation, &QParallelAnimationGroup::finished, this, [this] {
         if (!m_hideAfterAnimation) {
@@ -130,10 +135,41 @@ void Container::moveToCenter()
     const QPoint targetPos = QPoint(primaryRect.center().x(), primaryRect.bottom() - 180)
                              - QPoint(rect().center().x(), rect().bottom());
 
-    if (SessionType::isWayland())
+    if (SessionType::isWayland()) {
         setScreen(primary);
-    if (!updateLayerShellPosition())
-        move(targetPos);
+        if (updateLayerShellPosition())
+            return;
+    }
+
+    // Qt sets WM_TRANSIENT_FOR on Qt::ToolTip windows. In this process that can
+    // end up pointing at the notification bubble, and KWin then places the OSD
+    // relative to that window instead of honoring its requested position.
+    // Detach the transient parent once, before the first show, so the WM uses
+    // the normal client-leader transient relation.
+    if (!m_x11TransientDetached) {
+        createWinId();
+        if (QWindow *win = windowHandle()) {
+            win->setTransientParent(nullptr);
+            m_x11TransientDetached = true;
+        }
+    }
+
+    m_x11TargetPos = targetPos;
+    move(targetPos);
+
+    // KWin may also ignore USPosition on the first MapRequest for tooltip
+    // windows and place the OSD in the top-left corner. Re-apply the position
+    // after the window has been mapped: an explicit ConfigureRequest at that
+    // point is honored by the WM.
+    m_x11PositionTimer->start();
+}
+
+void Container::applyX11Position()
+{
+    if (SessionType::isWayland() || !isVisible())
+        return;
+
+    move(m_x11TargetPos);
 }
 
 bool Container::updateLayerShellPosition()

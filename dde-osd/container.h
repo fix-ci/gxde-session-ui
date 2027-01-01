@@ -63,6 +63,7 @@ private slots:
     void updateWindowRadius();
     int getWindowRadius();
     void onDelayQuit();
+    void applyX11Position();
 
 private:
     // Under Wayland a client cannot position its own toplevel windows via
@@ -79,9 +80,12 @@ private:
     QParallelAnimationGroup *m_animation;
     QGraphicsOpacityEffect *m_opacityEffect;
     QMargins m_effectMargins;
+    QTimer *m_x11PositionTimer;
+    QPoint m_x11TargetPos;
     int m_waylandAnimationOffset = 0;
     int m_waylandBottomMargin = 180;
     bool m_hideAfterAnimation = false;
+    bool m_x11TransientDetached = false;
     bool m_supportComposite;
 };
 
